@@ -1,154 +1,132 @@
 # SSMS MCP Server
 
-A comprehensive Model Context Protocol (MCP) server for SQL Server Management Studio integration, providing enhanced database access capabilities through Python.
+**Give AI coding agents safe, governed access to Microsoft SQL Server.**
 
-## Overview
+SSMS MCP is a [Model Context Protocol](https://modelcontextprotocol.io) server written in Python. It lets agentic AI IDEs and other MCP clients inspect schemas, read data, run stored procedures and make controlled data changes in SQL Server, all through validated, parameterized tools instead of free-form SQL.
 
-This repository contains a Python-based MCP server that replaces the previous TypeScript implementation, offering enhanced features and better integration with SQL Server databases.
+> Example prompts: *"List the stored procedures in the data management DB"*, *"Show the schema for App.Questionnaire"*, *"Run App.GetQuestionnaire with id 42"*
 
-## Features
+---
 
-### 🔧 **Core Capabilities**
-- **Dual Database Support**: Master Database and Data Management Database
-- **SQL Server Authentication**: Secure username/password authentication
-- **Connection Pooling**: Efficient connection management with pyodbc
-- **Parameterized Queries**: SQL injection prevention through parameterized execution
-- **Comprehensive Schema Introspection**: Tables, views, stored procedures, triggers, indexes, and relationships
+## Why
 
-### 🛠️ **MCP Tools**
-- **Query Execution**: Safe SELECT, INSERT, UPDATE, DELETE operations
-- **CRUD Operations**: Insert, update, and delete data with validation
-- **Schema Analysis**: Detailed database schema information and relationships
-- **Stored Procedure Execution**: Execute procedures with input/output parameters
-- **Advanced Analytics**: Table statistics, row counts, and performance metrics
+Agents are good at writing SQL, but giving them a raw database connection is risky. This server sits between the agent and SQL Server and enforces guardrails on every call:
 
-### 📊 **MCP Resources**
-- **Tables**: Complete table metadata, schema, and sample data
-- **Stored Procedures**: Procedure definitions, parameters, and metadata
-- **Triggers**: Trigger definitions and execution context
-- **Views**: View definitions and dependencies
+| Guardrail | How it works |
+| --- | --- |
+| **DDL and admin commands blocked** | `DROP`, `TRUNCATE`, `ALTER`, `CREATE`, `GRANT`, `REVOKE`, `BACKUP`, `RESTORE`, `SHUTDOWN`, `KILL`, `xp_` / `sp_` calls, `OPENROWSET` and `BULK` are rejected before execution |
+| **Keyword allow-list** | Queries must start with an allowed statement (`SELECT`, `WITH`, `INSERT`, `UPDATE`, `DELETE`, `EXEC`) |
+| **Injection pattern checks** | SQL comments (`--`, `/* */`), `UNION … SELECT`, dynamic `EXEC(...)`, `sp_executesql` and `xp_cmdshell` are refused |
+| **Row limits** | `SELECT` queries are automatically capped with `TOP` |
+| **Parameterized execution** | Values are passed as pyodbc parameters, never string-interpolated |
+| **Safe updates and deletes** | `UPDATE` / `DELETE` require a `WHERE` clause, and deletes also need an explicit `confirm_delete: true` |
+| **Validated identifiers** | Table, procedure and `WHERE` inputs are checked for injection patterns |
+| **Secrets in env only** | Credentials live in `.env`, never in code or prompts |
 
-## Project Structure
+## Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `execute_query` | Run a validated, row-limited query |
+| `get_schema` | Database-level schema overview |
+| `get_tables` | List tables |
+| `get_table_schema` | Columns, types, keys and indexes for a table |
+| `get_stored_procedures` | List stored procedures |
+| `get_procedure_info` | Parameters and definition of a procedure |
+| `execute_procedure` | Run a procedure with input and output parameters |
+| `get_triggers` | List triggers |
+| `insert_data` | Parameterized insert |
+| `update_data` | Parameterized update (WHERE required) |
+| `delete_data` | Parameterized delete (WHERE and confirmation required) |
+
+It also exposes **MCP resources** for tables, views, stored procedures and triggers, so agents can browse metadata without running queries.
+
+## Architecture
 
 ```
-SSMS-MCP/
-├── mcp-server/               # MCP Server Implementation
-│   ├── main.py              # Main entry point
-│   ├── mcp_config.json     # MCP client configuration
-│   ├── server/              # Core server implementation
-│   │   ├── ssms_mcp_server.py  # Main MCP server class
-│   │   ├── database/        # Database connection layer
-│   │   ├── tools/           # MCP tools implementation
-│   │   └── resources/       # MCP resources implementation
-│   ├── config/              # Configuration management
-│   │   ├── database_config.py
-│   │   └── env.example
-│   ├── docs/                # Documentation
-│   │   ├── README.md
-│   │   └── ARCHITECTURE_AND_STRUCTURE.md
-│   ├── requirements.txt     # Python dependencies
-│   └── pyproject.toml      # Project metadata
-└── README.md               # This file
+MCP client (agentic AI IDE)
+        │  stdio (MCP)
+        ▼
+SSMS MCP Server ── tools/      validation + guardrails
+        │          resources/  metadata browsing
+        ▼
+database/  (pyodbc, one connection per database)
+        ▼
+SQL Server  ── Master DB
+            └─ Data Management DB
 ```
 
-## Quick Start
+```
+mcp-server/
+├── main.py                 # entry point
+├── mcp_config.json         # sample MCP client config
+├── setup_cursor.py         # registers the server with an IDE's MCP settings
+├── requirements.txt
+└── src/
+    ├── config/             # settings + env.example
+    └── server/
+        ├── ssms_mcp_server.py
+        ├── database/       # connection layer (master / data management)
+        ├── tools/          # query, CRUD, schema, stored procedure tools
+        └── resources/      # tables, views, procedures, triggers
+```
 
-### 1. Navigate to MCP Server
+## Quick start
+
+**Requirements:** Python 3.8+, [Microsoft ODBC Driver 17 for SQL Server](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server), and access to a SQL Server instance.
+
 ```bash
-cd mcp-server
-```
-
-### 2. Install Dependencies
-```bash
+git clone https://github.com/UDAY-CHAITANYA-G/SSMS-MCP.git
+cd SSMS-MCP/mcp-server
 pip install -r requirements.txt
+cp src/config/env.example .env      # then edit .env
+python main.py
 ```
 
-### 3. Configure Environment
-```bash
-cp env.example .env
-# Edit .env with your database credentials
+Minimal `.env` (leave user and password empty to use Windows Authentication):
+
+```
+master_db_server=localhost
+master_db_name=MasterDB
+data_mgmt_db_server=localhost
+data_mgmt_db_name=DataManagementDB
 ```
 
-### 4. Run the Server
-```bash
-python src/main.py
+### Connect it to your MCP client
+
+Add the server to your client's MCP config (see `mcp-server/mcp_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "ssms-mcp": {
+      "command": "python",
+      "args": ["main.py"],
+      "cwd": "<path-to>/SSMS-MCP/mcp-server",
+      "env": { "PYTHONPATH": "." }
+    }
+  }
+}
 ```
 
-## SSMS MCP – Setup & Usage (Quick)
+Restart the client and the tools appear automatically.
 
-### Setup
-1. Go to `mcp-server`
-   ```bash
-   cd mcp-server
-   ```
-2. Configure databases in `.env` (Windows Auth if user/password empty):
-   ```
-   master_db_server=localhost
-   master_db_name=MasterDB
-   data_mgmt_db_server=localhost
-   data_mgmt_db_name=DataManagementDB
-   ```
-3. Ensure Microsoft ODBC Driver 17 for SQL Server is installed.
+## Troubleshooting
 
-### Start / Restart
-- In Cursor: Settings → MCP Servers → enable/toggle `user-ssms-mcp`.
-- Manual (debug):
-  ```powershell
-  cd "mcp-server"
-  python -u main.py
-  ```
+- **No tools listed:** restart the MCP server from your client, or run `python -u main.py` to see startup errors.
+- **Connection errors:** check the ODBC driver version and the server and database names in `.env`.
+- **A query is rejected:** the guardrails blocked it. Check the log message for the keyword or pattern.
 
-### Use
-- Ask your agent to:
-  - "List stored procedures in DataManagement"
-  - "Show schema for App.Questionnaire"
-  - "Run App.GetQuestionnaire with params ..."
+Full guide: [`mcp-server/docs/SSMS_MCP_COMPLETE_GUIDE.md`](mcp-server/docs/SSMS_MCP_COMPLETE_GUIDE.md)
 
-### Troubleshooting
-- No tools/resources → restart the MCP server.
-- Trigger listing error → ensure latest code (uses `OBJECT_SCHEMA_NAME`).
+## Tech stack
 
-## Full Guide
-See the consolidated documentation: `mcp-server/docs/README.md`.
-
-## Migration from TypeScript
-
-This Python implementation replaces the previous TypeScript version with the following improvements:
-
-- **Enhanced Security**: Better SQL injection prevention and input validation
-- **Stored Procedure Support**: Full execution with input/output parameters
-- **Advanced Schema Analysis**: Comprehensive database introspection
-- **Better Error Handling**: Detailed error messages and logging
-- **Performance Optimizations**: Connection pooling and query optimization
-- **Transaction Support**: Multi-statement transaction execution
-
-## Requirements
-
-- **Python 3.8+**
-- **Microsoft ODBC Driver 17 for SQL Server**
-- **Database Access**: Valid credentials for both Master and Data Management databases
-
-## Security
-
-- All queries use parameterized execution (no string interpolation)
-- Query type validation (whitelist approach)
-- Connection credentials in environment variables only
-- SQL injection prevention through pyodbc parameterization
+Python · MCP SDK · pyodbc · pydantic · python-dotenv · Microsoft SQL Server
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch
-3. Implement your changes with tests
-4. Submit a pull request
+Issues and pull requests are welcome. Please describe the use case and include a test for any new tool.
 
 ## License
 
-MIT License - see LICENSE file for details
-
-## Support
-
-For issues and questions:
-- Create an issue in the repository
-- Check the troubleshooting section in the Python README
-- Review the logs for error details
+MIT, see [LICENSE](LICENSE).
